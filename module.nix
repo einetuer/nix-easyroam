@@ -1,5 +1,6 @@
 {
   config,
+  options,
   lib,
   pkgs,
   ...
@@ -294,7 +295,16 @@ in
 
       networking.wireless = lib.mkIf cfg.wpa-supplicant.enable {
         allowAuxiliaryImperativeNetworks = true;
-        userControlled.enable = true;
+        userControlled =
+          if
+            options.networking.wireless.userControlled ? _type
+            && options.networking.wireless.userControlled._type == "option"
+          then
+            true
+          else
+            {
+              enable = true;
+            };
       };
     };
 }
