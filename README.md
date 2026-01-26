@@ -24,7 +24,7 @@ cp file.p12 secrets/easyroam
 sops encrypt -i secrets/easyroam
 
 # now setup the sops secret as usual
-# i recommend setting the secrets restartUnits to [ "easyroam-install.service" ]
+# i recommend setting the secrets restartUnits to either [ "easyroam-wpa-supplicant-setup.service" ] or [ "easyroam-network-manager-setup.service" ]
 ```
 
 ### Step 3: Install the NixOS module
@@ -74,27 +74,15 @@ services.easyroam = {
         #    ipv6.addr-gen-mode = "default";
         # };
     };
+    
     # optional, if you want to override the passphrase for the private key file.
     # this doesnt need to be secret, since its useless without the private key file
     # privateKeyPassPhrase = "";
-    # optional, if you want to override where the extracted files end up
-    # the defaults are:
-    # /run/easyroam/common-name/
-    # /run/easyroam/root-certificate.pem
-    # /run/easyroam/client-certificate.pem
-    # /run/easyroam/private-key.pem
-    #
-    # you can also read these from within your nix config using
-    # `config.services.easyroam.paths`
-    # paths = {
-    #   rootCert = "";
-    #   clientCert = "";
-    #   privateKey = "";
-    #   commonName = "";
-    # };
+    
     # optional, (permission bits) the files are stored as, (default is 0400 (0r--------))
     # mode = "";
-    # optional, owner and group of the files. (default is root)
+    
+    # optional, owner and group of the files. (default is root for NetworkManager and wpa_supplicant for wpa_supplicant)
     # owner = "";
     # group = "";
 };
@@ -108,7 +96,7 @@ Because easyroam is so much easier, you need to redo this every once in a while.
 
 ### Connection cant be established
 
-Do you still have your old eduroam connection set up? Remove it and run `sudo systemctl restart easyroam-install.service`.
+Do you still have your old eduroam connection set up? Remove it and run `sudo systemctl restart easyroam-wpa-supplicant-setup.service` or `sudo systemctl restart easyroam-network-manager-setup.service`.
 
 ### Certificate fails to be extracted
 

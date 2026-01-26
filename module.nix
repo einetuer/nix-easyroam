@@ -1,6 +1,5 @@
 {
   config,
-  options,
   lib,
   pkgs,
   ...
@@ -33,21 +32,25 @@ in
         type = types.nonEmptyStr;
         description = "path to the common name file";
         default = "/run/easyroam/common-name";
+        readOnly = true;
       };
       rootCert = lib.mkOption {
         type = types.nonEmptyStr;
         description = "path to the root certificate pem file";
         default = "/run/easyroam/root-certificate.pem";
+        readOnly = true;
       };
       clientCert = lib.mkOption {
         type = types.nonEmptyStr;
         description = "path to the client certificate pem file";
         default = "/run/easyroam/client-certificate.pem";
+        readOnly = true;
       };
       privateKey = lib.mkOption {
         type = types.nonEmptyStr;
         description = "path to the private key pem file";
         default = "/run/easyroam/private-key.pem";
+        readOnly = true;
       };
     };
     mode = lib.mkOption {
@@ -66,7 +69,13 @@ in
       description = "Group of the certificate files";
     };
     wpa-supplicant = {
-      enable = lib.mkEnableOption "automatically configure wpa_supplicant";
+      enable = lib.mkEnableOption null // {
+        description = ''
+          Automatically configure wpa_supplicant.
+
+          If enabled, this option also sets the owner of the certificate files to "wpa_supplicant" 
+        '';
+      };
       extraConfig = lib.mkOption {
         type = types.lines;
         default = "";
@@ -77,7 +86,11 @@ in
       };
     };
     networkmanager = {
-      enable = lib.mkEnableOption "automatically configure network manager";
+      enable = lib.mkEnableOption null // {
+        description = ''
+          Automatically configure NetworkManager.
+        '';
+      };
       extraConfig = lib.mkOption {
         type = ini.type;
         default = { };
@@ -118,11 +131,11 @@ in
       cfg = config.services.easyroam;
       wpaCfg = config.networking.wireless;
 
-      wpaUnitServices =
+      wpaSupplicantServices =
         if wpaCfg.interfaces == [ ] then
-          [ "wpa_supplicant.service" ]
+          [ "wpa_supplicant" ]
         else
-          builtins.map (x: "wpa_supplicant-${x}.service") wpaCfg.interfaces;
+          map (x: "wpa_supplicant-${x}") wpaCfg.interfaces;
 
       nmCfg = lib.recursiveUpdate cfg.networkmanager.extraConfig {
         connection = {
@@ -153,6 +166,18 @@ in
         };
       };
 
+      wpaConfigFile =
+        if lib.versionAtLeast config.system.nixos.release "26.05" then
+          "/run/easyroam/wpa_supplicant.conf"
+        else
+          "/etc/wpa_supplicant.conf";
+
+      wpaSocketPath =
+        if lib.versionAtLeast config.system.nixos.release "26.05" then
+          "/run/wpa_supplicant/control/"
+        else
+          "/run/wpa_supplicant/";
+
       wpaNetworkBlock = pkgs.writeTextFile {
         name = "easyroam-wpa-network-block";
         text = ''
@@ -179,132 +204,169 @@ in
       nmNetworkBlock = ini.generate "easyroam-nm-network-block" nmCfg;
     in
     lib.mkIf cfg.enable {
-      systemd.services.easyroam-install = {
-        wantedBy = [ "multi-user.target" ];
-        wants = [ "sops-install-secrets.service" ];
+      services.easyroam =
+        lib.mkIf (cfg.wpa-supplicant.enable && (lib.versionAtLeast config.system.nixos.release "26.05"))
+          {
+            owner = "wpa_supplicant";
+          };
 
-        after = [ "NetworkManager.service" ] ++ wpaUnitServices;
-        before = [ "network-online.target" ];
+      networking.wireless = lib.mkMerge [
+        (lib.mkIf (cfg.wpa-supplicant.enable && (lib.versionAtLeast config.system.nixos.release "26.05")) {
+          userControlled = true;
+          extraConfigFiles = [
+            "/run/easyroam/wpa_supplicant.conf"
+          ];
+        })
 
-        serviceConfig.RemainAfterExit = "yes";
+        (lib.mkIf (cfg.wpa-supplicant.enable && (lib.versionOlder config.system.nixos.release "26.05")) {
+          allowAuxiliaryImperativeNetworks = true;
+          userControlled.enable = true;
+        })
+      ];
 
-        script = ''
-          openssl="${lib.getExe' pkgs.libressl "openssl"}"
-          sed="${lib.getExe pkgs.gnused}"
+      systemd.services = lib.mkMerge [
+        {
+          easyroam-cert-setup = {
+            serviceConfig.Type = "oneshot";
 
-          ${lib.concatMapStringsSep "\n" (str: ''mkdir -p "${str}"'') (
-            lib.unique (
-              builtins.map builtins.dirOf (
-                with cfg.paths;
-                [
-                  commonName
-                  rootCert
-                  clientCert
-                  privateKey
-                ]
-              )
-            )
-          )}
+            script = ''
+              openssl="${lib.getExe' pkgs.libressl "openssl"}"
+              sed="${lib.getExe pkgs.gnused}"
 
-          # common name
-          $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys | $openssl x509 -noout -subject | $sed -e 's/.*=//' -e 's/\s*//' > ${cfg.paths.commonName}
-            
-          # root cert
-          $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys -cacerts > ${cfg.paths.rootCert}
+              mkdir -p /run/easyroam
 
-          # client cert 
-          $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys | $openssl x509 > ${cfg.paths.clientCert}
+              # common name
+              echo extracting common name
+              $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys | $openssl x509 -noout -subject | $sed -e 's/.*=//' -e 's/\s*//' > ${cfg.paths.commonName}
+                
+              # root cert
+              echo extracting root cert
+              $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys -cacerts > ${cfg.paths.rootCert}
 
-          # private key
-          $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nocerts -nodes | $openssl rsa -aes256 -passout pass:${cfg.privateKeyPassPhrase} > ${cfg.paths.privateKey}
+              # client cert 
+              echo extracting client cert
+              $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys | $openssl x509 > ${cfg.paths.clientCert}
 
-          # set permissions
-          ${lib.concatMapStringsSep "\n"
-            (str: ''
-              chmod "${cfg.mode}" "${str}"
-              ${lib.optionalString (cfg.owner != null) ''chown "${cfg.owner}" "${str}"''}
-              ${lib.optionalString (cfg.group != null) ''chgrp "${cfg.group}" "${str}"''}
-            '')
-            (
-              with cfg.paths;
-              [
-                commonName
-                rootCert
-                clientCert
-                privateKey
-              ]
-            )
-          }
+              # private key
+              echo extracting private key
+              $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nocerts -nodes | $openssl rsa -aes256 -passout pass:${cfg.privateKeyPassPhrase} > ${cfg.paths.privateKey}
 
-          echo pkcs file sucessfully extracted
+              # set permissions
+              echo set permissions on certificate files
+              ${lib.concatMapStringsSep "\n"
+                (str: ''
+                  chmod "${cfg.mode}" "${str}"
+                  ${lib.optionalString (cfg.owner != null) ''chown "${cfg.owner}" "${str}"''}
+                  ${lib.optionalString (cfg.group != null) ''chgrp "${cfg.group}" "${str}"''}
+                '')
+                (
+                  with cfg.paths;
+                  [
+                    commonName
+                    rootCert
+                    clientCert
+                    privateKey
+                  ]
+                )
+              }
 
-          ${lib.optionalString cfg.wpa-supplicant.enable ''
-            # set up wpa_supplicant
-            if grep -q "#begin easyroam config" /etc/wpa_supplicant.conf; then
-              # dont know why this is necessary, but if we just make it one big pipe, one of the sed's
-              # gets a SIGPIPE and just dies.
-              NETWORK_BLOCK=$($sed -e "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" "${wpaNetworkBlock}" | \
-                $sed -re '/#begin easyroam config/,/#end easyroam config/{r /dev/stdin' -e 'd;}' /etc/wpa_supplicant.conf)
-              echo "$NETWORK_BLOCK" > /etc/wpa_supplicant.conf
-            else
-              cat ${wpaNetworkBlock} | $sed "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" >> /etc/wpa_supplicant.conf
-            fi
+              echo done!
+            '';
+          };
 
-            echo reloading wpa_supplicant config file
+          easyroam-network-manager-setup = lib.mkIf cfg.networkmanager.enable {
+            wantedBy = [ "multi-user.target" ];
+            requires = [ "easyroam-cert-setup.service" ];
 
-            ${
-              if wpaCfg.interfaces == [ ] then
-                ''
-                  for NAME in $(find -H /sys/class/net/* -name wireless | cut -d/ -f 5); do
-                    IFACES+="$NAME"
-                  done
-                ''
+            after = [
+              "NetworkManager.service"
+              "easyroam-cert-setup.service"
+            ];
+
+            serviceConfig.Type = "oneshot";
+
+            script = ''
+              sed="${lib.getExe pkgs.gnused}"
+
+              NMPATH=/run/NetworkManager/system-connections
+              mkdir -p "$NMPATH"
+
+              echo creating connection file
+              $sed -e "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" "${nmNetworkBlock}" > "''${NMPATH}/eduroam.nmconnection"
+              chmod 0600 "''${NMPATH}/eduroam.nmconnection"
+
+              echo reloading network manager connections
+              ${lib.getExe' pkgs.networkmanager "nmcli"} connection reload
+
+              echo done!
+            '';
+          };
+
+          easyroam-wpa-supplicant-setup = lib.mkIf cfg.wpa-supplicant.enable {
+            wantedBy = [ "multi-user.target" ];
+            requires = [ "easyroam-cert-setup.service" ];
+
+            after = [
+              "easyroam-cert-setup.service"
+            ]
+            ++ (map (x: "${x}.service") wpaSupplicantServices);
+
+            serviceConfig.Type = "oneshot";
+
+            script = ''
+              sed="${lib.getExe pkgs.gnused}"
+
+              echo creating config file
+              if [ -e ${wpaConfigFile} ] && grep -q "#begin easyroam config" ${wpaConfigFile}; then
+                # TODO: remove this once 25.11 is no longer supported. We dont have to share /etc/wpa_supplicant.conf then
+                #
+                # dont know why this is necessary, but if we just make it one big pipe, one of the sed's
+                # gets a SIGPIPE and just dies.
+                NETWORK_BLOCK=$($sed -e "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" "${wpaNetworkBlock}" | \
+                  $sed -re '/#begin easyroam config/,/#end easyroam config/{r /dev/stdin' -e 'd;}' ${wpaConfigFile})
+                echo "$NETWORK_BLOCK" > ${wpaConfigFile}
               else
-                ''
-                  IFACES=(${lib.concatMapStringsSep " " (s: "\"${s}\"") wpaCfg.interfaces})
-                ''
-            }
+                cat ${wpaNetworkBlock} | $sed "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" >> ${wpaConfigFile}
+              fi
 
-            for IFACE in $IFACES; do 
-              echo reloading interface $IFACE
+              ${lib.optionalString (lib.versionAtLeast config.system.nixos.release "26.05") "chown wpa_supplicant ${wpaConfigFile}"}
 
-              # wait for the socket to appear
-              timeout 5 ${lib.getExe pkgs.bash} -c "until [ -S /run/wpa_supplicant/$IFACE ]; do sleep 0.5; done"
-              
-              ${lib.getExe' pkgs.wpa_supplicant "wpa_cli"} "-i$IFACE" reconfigure
-            done
+              echo reloading wpa_supplicant config file
 
-            echo success
-          ''}
+              ${
+                if wpaCfg.interfaces == [ ] then
+                  ''
+                    for NAME in $(find -H /sys/class/net/* -name wireless | cut -d/ -f 5); do
+                      IFACES+="$NAME"
+                    done
+                  ''
+                else
+                  ''
+                    IFACES=(${lib.concatMapStringsSep " " (s: "\"${s}\"") wpaCfg.interfaces})
+                  ''
+              }
 
-          ${lib.optionalString cfg.networkmanager.enable ''
-            # set up NetworkManager
-            NMPATH=/run/NetworkManager/system-connections
-            mkdir -p "$NMPATH"
+              for IFACE in $IFACES; do 
+                echo reloading interface $IFACE
 
-            $sed -e "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" "${nmNetworkBlock}" > "''${NMPATH}/eduroam.nmconnection"
-            chmod 0600 "''${NMPATH}/eduroam.nmconnection"
+                # wait for the socket to appear
+                timeout 5 ${lib.getExe pkgs.bash} -c "until [ -S ${wpaSocketPath}$IFACE ]; do sleep 0.5; done"
 
-            echo reloading network manager connections
-            ${lib.getExe' pkgs.networkmanager "nmcli"} connection reload
+                echo socket appeared
+                
+                ${lib.getExe' pkgs.wpa_supplicant "wpa_cli"} "-i$IFACE" reconfigure
+              done
 
-            echo success
-          ''}
-        '';
-      };
+              echo done!
+            '';
+          };
+        }
 
-      networking.wireless = lib.mkIf cfg.wpa-supplicant.enable {
-        allowAuxiliaryImperativeNetworks = true;
-        userControlled =
-          if
-            options.networking.wireless.userControlled ? _type
-            && options.networking.wireless.userControlled._type == "option"
-          then
-            true
-          else
-            {
-              enable = true;
-            };
-      };
+        (lib.mkIf (lib.versionAtLeast config.system.nixos.release "26.05") (
+          lib.genAttrs wpaSupplicantServices (_: {
+            serviceConfig.BindReadOnlyPaths = [ "/run/easyroam" ];
+          })
+        ))
+      ];
     };
 }
