@@ -131,12 +131,6 @@ in
       cfg = config.services.easyroam;
       wpaCfg = config.networking.wireless;
 
-      wpaSupplicantServices =
-        if wpaCfg.interfaces == [ ] then
-          [ "wpa_supplicant" ]
-        else
-          map (x: "wpa_supplicant-${x}") wpaCfg.interfaces;
-
       nmCfg = lib.recursiveUpdate cfg.networkmanager.extraConfig {
         connection = {
           id = "eduroam";
@@ -165,6 +159,16 @@ in
           method = "auto";
         };
       };
+
+      nmNetworkBlock = ini.generate "easyroam-nm-network-block" nmCfg;
+
+      wpaSupplicantServiceNames =
+        if wpaCfg.interfaces == [ ] then
+          [ "wpa_supplicant" ]
+        else
+          map (x: "wpa_supplicant-${x}") wpaCfg.interfaces;
+
+      wpaSupplicantServices = (map (x: "${x}.service") wpaSupplicantServiceNames);
 
       wpaConfigFile =
         if lib.versionAtLeast config.system.nixos.release "26.05" then
@@ -201,7 +205,6 @@ in
           #end easyroam config
         '';
       };
-      nmNetworkBlock = ini.generate "easyroam-nm-network-block" nmCfg;
     in
     lib.mkIf cfg.enable {
       services.easyroam =
@@ -275,7 +278,7 @@ in
           };
 
           easyroam-network-manager-setup = lib.mkIf cfg.networkmanager.enable {
-            wantedBy = [ "multi-user.target" ];
+            wantedBy = [ "NetworkManager.service" ];
             requires = [ "easyroam-cert-setup.service" ];
 
             after = [
@@ -303,13 +306,13 @@ in
           };
 
           easyroam-wpa-supplicant-setup = lib.mkIf cfg.wpa-supplicant.enable {
-            wantedBy = [ "multi-user.target" ];
+            wantedBy = wpaSupplicantServices;
             requires = [ "easyroam-cert-setup.service" ];
 
             after = [
               "easyroam-cert-setup.service"
             ]
-            ++ (map (x: "${x}.service") wpaSupplicantServices);
+            ++ wpaSupplicantServices;
 
             serviceConfig.Type = "oneshot";
 
@@ -363,7 +366,7 @@ in
         }
 
         (lib.mkIf (lib.versionAtLeast config.system.nixos.release "26.05") (
-          lib.genAttrs wpaSupplicantServices (_: {
+          lib.genAttrs wpaSupplicantServiceNames (_: {
             serviceConfig.BindReadOnlyPaths = [ "/run/easyroam" ];
           })
         ))
