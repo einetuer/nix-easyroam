@@ -170,17 +170,9 @@ in
 
       wpaSupplicantServices = (map (x: "${x}.service") wpaSupplicantServiceNames);
 
-      wpaConfigFile =
-        if lib.versionAtLeast config.system.nixos.release "26.05" then
-          "/run/easyroam/wpa_supplicant.conf"
-        else
-          "/etc/wpa_supplicant.conf";
+      wpaConfigFile = "/run/easyroam/wpa_supplicant.conf";
 
-      wpaSocketPath =
-        if lib.versionAtLeast config.system.nixos.release "26.05" then
-          "/run/wpa_supplicant/control/"
-        else
-          "/run/wpa_supplicant/";
+      wpaSocketPath = "/run/wpa_supplicant/control/";
 
       wpaNetworkBlock = pkgs.writeTextFile {
         name = "easyroam-wpa-network-block";
@@ -207,25 +199,18 @@ in
       };
     in
     lib.mkIf cfg.enable {
-      services.easyroam =
-        lib.mkIf (cfg.wpa-supplicant.enable && (lib.versionAtLeast config.system.nixos.release "26.05"))
-          {
-            owner = "wpa_supplicant";
-          };
+      services.easyroam = lib.mkIf (cfg.wpa-supplicant.enable) {
+        owner = "wpa_supplicant";
+      };
 
-      networking.wireless = lib.mkMerge [
-        (lib.mkIf (cfg.wpa-supplicant.enable && (lib.versionAtLeast config.system.nixos.release "26.05")) {
+      networking.wireless = (
+        lib.mkIf cfg.wpa-supplicant.enable {
           userControlled = true;
           extraConfigFiles = [
-            "/run/easyroam/wpa_supplicant.conf"
+            wpaConfigFile
           ];
-        })
-
-        (lib.mkIf (cfg.wpa-supplicant.enable && (lib.versionOlder config.system.nixos.release "26.05")) {
-          allowAuxiliaryImperativeNetworks = true;
-          userControlled.enable = true;
-        })
-      ];
+        }
+      );
 
       systemd.services = lib.mkMerge [
         {
@@ -320,19 +305,9 @@ in
               sed="${lib.getExe pkgs.gnused}"
 
               echo creating config file
-              if [ -e ${wpaConfigFile} ] && grep -q "#begin easyroam config" ${wpaConfigFile}; then
-                # TODO: remove this once 25.11 is no longer supported. We dont have to share /etc/wpa_supplicant.conf then
-                #
-                # dont know why this is necessary, but if we just make it one big pipe, one of the sed's
-                # gets a SIGPIPE and just dies.
-                NETWORK_BLOCK=$($sed -e "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" "${wpaNetworkBlock}" | \
-                  $sed -re '/#begin easyroam config/,/#end easyroam config/{r /dev/stdin' -e 'd;}' ${wpaConfigFile})
-                echo "$NETWORK_BLOCK" > ${wpaConfigFile}
-              else
-                cat ${wpaNetworkBlock} | $sed "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" >> ${wpaConfigFile}
-              fi
 
-              ${lib.optionalString (lib.versionAtLeast config.system.nixos.release "26.05") "chown wpa_supplicant ${wpaConfigFile}"}
+              cat ${wpaNetworkBlock} | $sed "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" >> ${wpaConfigFile}
+              chown wpa_supplicant ${wpaConfigFile}
 
               echo reloading wpa_supplicant config file
 
@@ -365,11 +340,9 @@ in
           };
         }
 
-        (lib.mkIf (lib.versionAtLeast config.system.nixos.release "26.05") (
-          lib.genAttrs wpaSupplicantServiceNames (_: {
-            serviceConfig.BindReadOnlyPaths = [ "/run/easyroam" ];
-          })
-        ))
+        (lib.genAttrs wpaSupplicantServiceNames (_: {
+          serviceConfig.BindReadOnlyPaths = [ "/run/easyroam" ];
+        }))
       ];
     };
 }
