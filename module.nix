@@ -172,12 +172,9 @@ in
 
       wpaConfigFile = "/run/easyroam/wpa_supplicant.conf";
 
-      wpaSocketPath = "/run/wpa_supplicant/control/";
-
       wpaNetworkBlock = pkgs.writeTextFile {
         name = "easyroam-wpa-network-block";
         text = ''
-          #begin easyroam config
           network={
              ssid="eduroam"
              scan_ssid=1
@@ -194,7 +191,6 @@ in
              private_key_passwd="${cfg.privateKeyPassPhrase}"
              ${cfg.wpa-supplicant.extraConfig}
           }
-          #end easyroam config
         '';
       };
     in
@@ -203,41 +199,38 @@ in
         owner = "wpa_supplicant";
       };
 
-      networking.wireless = (
-        lib.mkIf cfg.wpa-supplicant.enable {
-          userControlled = true;
-          extraConfigFiles = [
-            wpaConfigFile
-          ];
-        }
-      );
+      networking.wireless.extraConfigFiles = lib.mkIf cfg.wpa-supplicant.enable [
+        wpaConfigFile
+      ];
 
       systemd.services = lib.mkMerge [
         {
           easyroam-cert-setup = {
             serviceConfig.Type = "oneshot";
 
-            script = ''
-              openssl="${lib.getExe' pkgs.libressl "openssl"}"
-              sed="${lib.getExe pkgs.gnused}"
+            path = [
+              pkgs.libressl
+              pkgs.gnused
+            ];
 
+            script = ''
               mkdir -p /run/easyroam
 
               # common name
               echo extracting common name
-              $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys | $openssl x509 -noout -subject | $sed -e 's/.*=//' -e 's/\s*//' > ${cfg.paths.commonName}
+              openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys | openssl x509 -noout -subject | sed -e 's/.*=//' -e 's/\s*//' > ${cfg.paths.commonName}
                 
               # root cert
               echo extracting root cert
-              $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys -cacerts > ${cfg.paths.rootCert}
+              openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys -cacerts > ${cfg.paths.rootCert}
 
               # client cert 
               echo extracting client cert
-              $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys | $openssl x509 > ${cfg.paths.clientCert}
+              openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nokeys | openssl x509 > ${cfg.paths.clientCert}
 
               # private key
               echo extracting private key
-              $openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nocerts -nodes | $openssl rsa -aes256 -passout pass:${cfg.privateKeyPassPhrase} > ${cfg.paths.privateKey}
+              openssl pkcs12 -in "${cfg.pkcsFile}" -passin pass: -nocerts -nodes | openssl rsa -aes256 -passout pass:${cfg.privateKeyPassPhrase} > ${cfg.paths.privateKey}
 
               # set permissions
               echo set permissions on certificate files
@@ -273,18 +266,21 @@ in
 
             serviceConfig.Type = "oneshot";
 
-            script = ''
-              sed="${lib.getExe pkgs.gnused}"
+            path = [
+              pkgs.gnused
+              pkgs.networkmanager
+            ];
 
+            script = ''
               NMPATH=/run/NetworkManager/system-connections
               mkdir -p "$NMPATH"
 
               echo creating connection file
-              $sed -e "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" "${nmNetworkBlock}" > "''${NMPATH}/eduroam.nmconnection"
+              sed -e "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" "${nmNetworkBlock}" > "''${NMPATH}/eduroam.nmconnection"
               chmod 0600 "''${NMPATH}/eduroam.nmconnection"
 
               echo reloading network manager connections
-              ${lib.getExe' pkgs.networkmanager "nmcli"} connection reload
+              nmcli connection reload
 
               echo done!
             '';
@@ -294,46 +290,20 @@ in
             wantedBy = wpaSupplicantServices;
             requires = [ "easyroam-cert-setup.service" ];
 
-            after = [
-              "easyroam-cert-setup.service"
-            ]
-            ++ wpaSupplicantServices;
+            after = [ "easyroam-cert-setup.service" ];
+            before = wpaSupplicantServices;
 
             serviceConfig.Type = "oneshot";
 
-            script = ''
-              sed="${lib.getExe pkgs.gnused}"
+            path = [
+              pkgs.gnused
+            ];
 
+            script = ''
               echo creating config file
 
-              cat ${wpaNetworkBlock} | $sed "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" >> ${wpaConfigFile}
+              cat ${wpaNetworkBlock} | sed "s/EASYROAM_IDENTITY_PLACEHOLDER/''$(cat ${cfg.paths.commonName})/g" > ${wpaConfigFile}
               chown wpa_supplicant ${wpaConfigFile}
-
-              echo reloading wpa_supplicant config file
-
-              ${
-                if wpaCfg.interfaces == [ ] then
-                  ''
-                    for NAME in $(find -H /sys/class/net/* -name wireless | cut -d/ -f 5); do
-                      IFACES+="$NAME"
-                    done
-                  ''
-                else
-                  ''
-                    IFACES=(${lib.concatMapStringsSep " " (s: "\"${s}\"") wpaCfg.interfaces})
-                  ''
-              }
-
-              for IFACE in $IFACES; do 
-                echo reloading interface $IFACE
-
-                # wait for the socket to appear
-                timeout 5 ${lib.getExe pkgs.bash} -c "until [ -S ${wpaSocketPath}$IFACE ]; do sleep 0.5; done"
-
-                echo socket appeared
-                
-                ${lib.getExe' pkgs.wpa_supplicant "wpa_cli"} "-i$IFACE" reconfigure
-              done
 
               echo done!
             '';
@@ -341,7 +311,7 @@ in
         }
 
         (lib.genAttrs wpaSupplicantServiceNames (_: {
-          serviceConfig.BindReadOnlyPaths = [ "/run/easyroam" ];
+          serviceConfig.BindReadOnlyPaths = [ "/run/easyroam/" ];
         }))
       ];
     };
