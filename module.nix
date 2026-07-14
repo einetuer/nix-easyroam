@@ -195,9 +195,12 @@ in
       };
     in
     lib.mkIf cfg.enable {
-      services.easyroam = lib.mkIf (cfg.wpa-supplicant.enable) {
-        owner = "wpa_supplicant";
-      };
+      services.easyroam =
+        lib.mkIf
+          (cfg.wpa-supplicant.enable || config.networking.networkmanager.wifi.backend == "wpa_supplicant")
+          {
+            owner = "wpa_supplicant";
+          };
 
       networking.wireless.extraConfigFiles = lib.mkIf cfg.wpa-supplicant.enable [
         wpaConfigFile
